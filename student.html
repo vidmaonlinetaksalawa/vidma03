@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Student Dashboard</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <span>👋 <b id="who"></b></span>
+  <span>Month: <b id="month"></b></span>
+  <button id="signout" class="btn btn-ghost">Sign out</button>
+</header>
+
+<main class="wrap">
+
+  <!-- Payment status + slip upload -->
+  <section class="card">
+    <h2>💳 Fee Payment</h2>
+    <p>Status for <b id="month2"></b>: <span id="pay-badge" class="badge">checking…</span></p>
+
+    <div id="upload-box">
+      <p>Upload your bank slip screenshot to get access:</p>
+      <form id="upload-form">
+        <input type="number" id="amount" placeholder="Amount paid" min="0" step="0.01" required>
+        <input type="file" id="slip" accept="image/*,.pdf" required>
+        <input type="text" id="note" placeholder="Note (optional)">
+        <button class="btn btn-primary" type="submit">Submit for Review</button>
+      </form>
+      <p id="upload-msg" class="msg"></p>
+    </div>
+    <div id="slip-preview" hidden>
+      <p>Your submitted slip:</p>
+      <img id="slip-img" class="slip-img" alt="bank slip">
+    </div>
+  </section>
+
+  <!-- Join class -->
+  <section class="card">
+    <h2>🎥 Join Live Class</h2>
+    <div id="class-box"><p>Loading…</p></div>
+  </section>
+
+  <!-- Recordings -->
+  <section class="card">
+    <h2>📼 Recordings</h2>
+    <div id="rec-box"><p>Loading…</p></div>
+  </section>
+
+</main>
+
+<script type="module">
+import { supabase, requireAuth, currentMonth, signOut, slipUrl, toYouTubeEmbed } from './js/supabase.js';
+
+let user, profile, approvedMonths = new Set();
+
+async function init() {
+  const s = await requireAuth('student');
+  if (!s) return;
+  ({ user, profile } = s);
+  document.getElementById('who').textContent = profile.full_name || user.email;
+  document.getElementById('month').textContent = currentMonth();
+  document.getElementById('month2').textContent = currentMonth();
+  document.getElementById('signout').onclick = signOut;
+  document.getElementById('upload-form').onsubmit = uploadSlip;
+  await loadPayments();
+  await loadClass();
+  await loadRecordings();
+}
+
+async function loadPayments() {
+  const { data } = await supabase.from('payments')
+    .select('*').eq('student_id', user.id).order('created_at', { ascending: false });
+  approvedMonths = new Set((data || []).filter(p => p.status === 'approved').map(p => p.month));
+  const cur = (data || []).find(p => p.month === currentMonth());
+  const badge = document.getElementById('pay-badge');
+
+  if (cur && cur.status === 'approved') {
+    badge.textContent = '✅ PAID'; badge.className = 'badge ok';
+    document.getElementById('upload-box').hidden = true;
+    showSlip(cur.slip_path);
+  } else if (cur && cur.status === 'pending') {
+    badge.textContent = '⏳ PENDING REVIEW'; badge.className = 'badge wait';
+    document.getElementById('upload-box').hidden = true;
+    showSlip(cur.slip_path);
+  } else if (cur && cur.status === 'rejected') {
+    badge.textContent = '❌ REJECTED — please re-upload'; badge.className = 'badge bad';
+    showSlip(cur.slip_path);
+  } else {
+    badge.textContent = '⚠️ NOT PAID'; badge.className = 'badge bad';
+  }
+}
+
+async function showSlip(path) {
+  const url = await slipUrl(path);
+  if (url) {
+    document.getElementById('slip-preview').hidden = false;
+    document.getElementById('slip-img').src = url;
+  }
+}
+
+async function uploadSlip(e) {
+  e.preventDefault();
+  const say = (t) => document.getElementById('upload-msg').textContent = t;
+  const file = document.getElementById('slip').files[0];
+  if (!file) return;
+  say('Uploading…');
+  const path = `${user.id}/${Date.now()}_${file.name.replace(/[^\w.\-]/g, '_')}`;
+  const { error: upErr } = await supabase.storage.from('slips').upload(path, file);
+  if (upErr) return say(upErr.message);
+  const { error: dbErr } = await supabase.from('payments').insert({
+    student_id: user.id,
+    month: currentMonth(),
+    amount: parseFloat(document.getElementById('amount').value) || 0,
+    slip_path: path,
+    note: document.getElementById('note').value || null,
+    status: 'pending',
+  });
+  if (dbErr) return say(dbErr.message);
+  say('Submitted! Waiting for admin approval.');
+  await loadPayments();
+}
+
+async function loadClass() {
+  const box = document.getElementById('class-box');
+  const today = new Date().toISOString().slice(0, 10);
+  const { data: cls, error } = await supabase.from('classes')
+    .select('*').gte('class_date', today).not('zoom_link', 'is', null)
+    .order('class_date').limit(1).maybeSingle();
+
+  if (error || !cls) {
+    box.innerHTML = '<p>No upcoming class scheduled yet.</p>';
+    return;
+  }
+  const paid = approvedMonths.has(cls.class_date.slice(0, 7));
+  box.innerHTML = `
+    <p><b>${cls.week_label}</b> — ${cls.class_date}</p>
+    ${paid
+      ? `<a class="btn btn-primary" href="${cls.zoom_link}" target="_blank" rel="noopener">Join Class</a>`
+      : `<button class="btn" disabled>Join Class</button>
+         <p class="msg">Available after your payment for this month is approved.</p>`}`;
+}
+
+async function loadRecordings() {
+  const box = document.getElementById('rec-box');
+  const m = currentMonth();
+  const [y, mo] = m.split('-').map(Number);
+  const next = `${y}-${String(mo === 12 ? 1 : mo + 1).padStart(2, '0')}-01`;
+  const cur = `${m}-01`;
+  const { data: classes, error } = await supabase.from('classes')
+    .select('*').gte('class_date', cur).lt('class_date', next)
+    .not('recording_link', 'is', null).order('class_date');
+
+  if (error) {
+    box.innerHTML = `<p class="msg">🔒 Recordings unlock once your payment for <b>${m}</b> is approved.</p>`;
+    return;
+  }
+  const paid = approvedMonths.has(m);
+  const visible = paid ? (classes || []) : [];
+  if (!visible.length) {
+    box.innerHTML = paid
+      ? '<p>No recordings published for this month yet.</p>'
+      : `<p class="msg">🔒 Recordings unlock once your payment for <b>${m}</b> is approved.</p>`;
+    return;
+  }
+  box.innerHTML = visible.map(c => `
+    <div class="rec">
+      <p><b>${c.week_label}</b> — ${c.class_date}</p>
+      <iframe src="${toYouTubeEmbed(c.recording_link)}" allowfullscreen loading="lazy"></iframe>
+    </div>`).join('');
+}
+
+init();
+</script>
+</body>
+</html>

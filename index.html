@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Class Portal — Sign in</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<main class="auth-wrap">
+  <div class="card auth-card">
+    <h1>📚 Class Portal</h1>
+    <div class="tabs">
+      <button id="tab-in" class="tab active">Sign In</button>
+      <button id="tab-up" class="tab">Sign Up</button>
+    </div>
+
+    <form id="form-in">
+      <input type="email" id="in-email" placeholder="Email" required>
+      <input type="password" id="in-pass" placeholder="Password" required>
+      <button class="btn btn-primary" type="submit">Sign In</button>
+    </form>
+
+    <form id="form-up" hidden>
+      <input type="text" id="up-name" placeholder="Full name" required>
+      <input type="email" id="up-email" placeholder="Email" required>
+      <input type="password" id="up-pass" placeholder="Password (min 6 chars)" minlength="6" required>
+      <button class="btn btn-primary" type="submit">Create Account</button>
+    </form>
+
+    <p id="msg" class="msg"></p>
+  </div>
+</main>
+
+<script type="module">
+import { supabase } from './js/supabase.js';
+
+const msg = document.getElementById('msg');
+const say = (t) => (msg.textContent = t);
+
+document.getElementById('tab-in').onclick = () => {
+  document.getElementById('form-in').hidden = false;
+  document.getElementById('form-up').hidden = true;
+  document.getElementById('tab-in').classList.add('active');
+  document.getElementById('tab-up').classList.remove('active');
+};
+document.getElementById('tab-up').onclick = () => {
+  document.getElementById('form-in').hidden = true;
+  document.getElementById('form-up').hidden = false;
+  document.getElementById('tab-up').classList.add('active');
+  document.getElementById('tab-in').classList.remove('active');
+};
+
+async function finish(userId) {
+  const { data } = await supabase.from('profiles').select('role').eq('id', userId).single();
+  location.href = data?.role === 'admin' ? 'admin.html' : 'student.html';
+}
+
+document.getElementById('form-in').onsubmit = async (e) => {
+  e.preventDefault();
+  say('Signing in…');
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email: document.getElementById('in-email').value.trim(),
+    password: document.getElementById('in-pass').value,
+  });
+  if (error) return say(error.message);
+  if (data.session) finish(data.session.user.id);
+};
+
+document.getElementById('form-up').onsubmit = async (e) => {
+  e.preventDefault();
+  say('Creating account…');
+  const { data, error } = await supabase.auth.signUp({
+    email: document.getElementById('up-email').value.trim(),
+    password: document.getElementById('up-pass').value,
+    options: { data: { full_name: document.getElementById('up-name').value.trim() } },
+  });
+  if (error) return say(error.message);
+  if (data.session) return finish(data.session.user.id);
+  say('Account created! Check your email to confirm, then sign in.');
+};
+
+// If already logged in, skip this page
+const { data: { session } } = await supabase.auth.getSession();
+if (session) finish(session.user.id);
+</script>
+</body>
+</html>

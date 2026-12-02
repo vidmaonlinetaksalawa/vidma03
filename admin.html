@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Admin Panel</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <span>🛠️ <b>Admin Panel</b> — <span id="who"></span></span>
+  <button id="signout" class="btn btn-ghost">Sign out</button>
+</header>
+
+<main class="wrap">
+
+  <section class="card">
+    <h2>⏳ Pending Payment Slips</h2>
+    <div id="pending"><p>Loading…</p></div>
+  </section>
+
+  <section class="card">
+    <h2>🗂️ Weekly Class Manager</h2>
+    <form id="class-form" class="grid-form">
+      <input type="text" id="c-week" placeholder="Week label (e.g. Week 1)" required>
+      <input type="date" id="c-date" required>
+      <input type="url" id="c-zoom" placeholder="Zoom link (live class)">
+      <input type="url" id="c-rec" placeholder="YouTube recording link">
+      <button class="btn btn-primary" type="submit">Save Week</button>
+    </form>
+    <p id="class-msg" class="msg"></p>
+    <div id="class-list"></div>
+  </section>
+
+  <section class="card">
+    <h2>📜 All Payments</h2>
+    <div id="all"><p>Loading…</p></div>
+  </section>
+
+</main>
+
+<script type="module">
+import { supabase, requireAuth, signOut, slipUrl, toYouTubeEmbed } from './js/supabase.js';
+
+async function init() {
+  const s = await requireAuth('admin');
+  if (!s) return;
+  document.getElementById('who').textContent = s.user.email;
+  document.getElementById('signout').onclick = signOut;
+  document.getElementById('class-form').onsubmit = saveClass;
+  await loadPending();
+  await loadClasses();
+  await loadAll();
+}
+
+/* ---- Payment review ---- */
+async function loadPending() {
+  const box = document.getElementById('pending');
+  const { data, error } = await supabase.from('payments')
+    .select('id, month, amount, note, created_at, slip_path, profiles(full_name)')
+    .eq('status', 'pending').order('created_at', { ascending: false });
+  if (error) return box.innerHTML = `<p class="msg">${error.message}</p>`;
+  if (!data.length) return box.innerHTML = '<p>🎉 No pending slips.</p>';
+  box.innerHTML = '';
+  for (const p of data) {
+    const url = await slipUrl(p.slip_path, 7200);
+    const el = document.createElement('div');
+    el.className = 'pay-card';
+    el.innerHTML = `
+      <img class="slip-img" src="${url || ''}" alt="slip">
+      <div>
+        <p><b>${p.profiles?.full_name || 'Student'}</b> — ${p.month} — Rs. ${p.amount}</p>
+        ${p.note ? `<p class="msg">${p.note}</p>` : ''}
+        <button class="btn btn-primary" data-ok="${p.id}">✔ Approve (Paid)</button>
+        <button class="btn btn-danger" data-no="${p.id}">✖ Reject</button>
+      </div>`;
+    box.appendChild(el);
+  }
+}
+
+async function review(id, status) {
+  const { error } = await supabase.from('payments')
+    .update({ status, reviewed_at: new Date().toISOString() }).eq('id', id);
+  if (error) alert(error.message);
+  await loadPending(); await loadAll();
+}
+document.getElementById('pending').addEventListener('click', (e) => {
+  if (e.target.dataset.ok) review(e.target.dataset.ok, 'approved');
+  if (e.target.dataset.no) review(e.target.dataset.no, 'rejected');
+});
+
+/* ---- Class manager ---- */
+const blank = (v) => v || null;
+
+async function saveClass(e) {
+  e.preventDefault();
+  const say = (t) => document.getElementById('class-msg').textContent = t;
+  const row = {
+    week_label: document.getElementById('c-week').value.trim(),
+    class_date: document.getElementById('c-date').value,
+    zoom_link: blank(document.getElementById('c-zoom').value.trim()),
+    recording_link: blank(document.getElementById('c-rec').value.trim()),
+  };
+  const { error } = await supabase.from('classes').upsert(row, { onConflict: 'week_label' });
+  say(error ? error.message : '✅ Saved. Existing week labels are updated.');
+  e.target.reset();
+  await loadClasses();
+}
+
+async function loadClasses() {
+  const box = document.getElementById('class-list');
+  const { data } = await supabase.from('classes').select('*').order('class_date');
+  if (!data?.length) return box.innerHTML = '<p>No classes yet.</p>';
+  box.innerHTML = data.map(c => `
+    <div class="row">
+      <span><b>${c.week_label}</b> — ${c.class_date}</span>
+      <span>${c.zoom_link ? '🔗 Zoom' : ''} ${c.recording_link ? '📼 Rec' : ''}</span>
+      <span>
+        <button class="btn btn-ghost" data-edit='${JSON.stringify(c).replaceAll("'", "&apos;")}'>Edit</button>
+        <button class="btn btn-danger" data-del="${c.id}">Delete</button>
+      </span>
+    </div>`).join('');
+}
+
+document.getElementById('class-list').addEventListener('click', async (e) => {
+  if (e.target.dataset.del) {
+    await supabase.from('classes').delete().eq('id', e.target.dataset.del);
+    return loadClasses();
+  }
+  if (e.target.dataset.edit) {
+    const c = JSON.parse(e.target.dataset.edit);
+    document.getElementById('c-week').value = c.week_label;
+    document.getElementById('c-date').value = c.class_date;
+    document.getElementById('c-zoom').value = c.zoom_link || '';
+    document.getElementById('c-rec').value = c.recording_link || '';
+  }
+});
+
+/* ---- All payments ---- */
+async function loadAll() {
+  const box = document.getElementById('all');
+  const { data } = await supabase.from('payments')
+    .select('month, amount, status, created_at, profiles(full_name)')
+    .order('created_at', { ascending: false }).limit(100);
+  if (!data?.length) return box.innerHTML = '<p>No payments yet.</p>';
+  box.innerHTML = data.map(p => `
+    <div class="row">
+      <span>${p.profiles?.full_name || 'Student'}</span>
+      <span>${p.month} — Rs. ${p.amount}</span>
+      <span class="badge ${p.status === 'approved' ? 'ok' : p.status === 'rejected' ? 'bad' : 'wait'}">${p.status}</span>
+    </div>`).join('');
+}
+
+init();
+</script>
+</body>
+</html>
